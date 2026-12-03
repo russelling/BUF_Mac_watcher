@@ -651,13 +651,15 @@ def human_user_id(tk, name):
 
 
 # STUDIO_QT_COUNTER_HANDLES_2026_10_28
-# sg_cut_in/out on Lucid S3 include the handles (per Mark, 2026-10-28). The
-# flag's cut_in/cut_out is the EDIT range - the QT frame counter is white
-# inside it and yellow on handles - so subtract the Shot fields displayed as
-# "Handles Head" / "Handles Tail". Their field codes are not recorded
-# anywhere, so they are found by DISPLAY NAME in the Shot schema (once per
-# process). Handles unknown -> (None, None): a plain white counter, never a
-# wrong one.
+# CORRECTED 2026-12-01: sg_cut_in/out on Lucid S3 do NOT include the handles -
+# they are already the EDIT range (cut in 1009 = 1001 + 8). The 2026-10-28
+# version subtracted "Handles Head" / "Handles Tail" again, so the QT counter
+# showed 16 yellow frames each end instead of 8. The flag's cut_in/cut_out is
+# the EDIT range - white inside it, yellow on handles - taken as-is from Flow.
+# The handle fields are still found by DISPLAY NAME in the Shot schema (once
+# per process; they resolve to sg_handles_head / sg_handles_tail), but only
+# to report them in the log. No cut on the Shot -> (None, None): a plain
+# white counter, never a wrong one.
 HANDLES_HEAD_NAMES = ("Handles Head", "Head Handles")
 HANDLES_TAIL_NAMES = ("Handles Tail", "Tail Handles")
 _HANDLE_FIELD_CODES = {}
@@ -682,21 +684,19 @@ def _handle_field_codes(sg):
 
 
 def _edit_range(shot, head_f, tail_f, cut_in, cut_out):
-    """(edit_in, edit_out, note): cut in/out minus handles, or (None, None, why)."""
+    """(edit_in, edit_out, note): the Shot's sg_cut_in/out as-is, or (None, None, why)."""
     if cut_in is None or cut_out is None:
         return None, None, "no cut in/out on the Shot"
-    if not head_f or not tail_f:
-        return None, None, "no Handles Head / Handles Tail field on Shot"
-    head, tail = shot.get(head_f), shot.get(tail_f)
-    if head in (None, "") or tail in (None, ""):
-        return None, None, "Handles Head/Tail empty on the Shot"
-    head, tail = int(float(head)), int(float(tail))
-    edit_in, edit_out = int(cut_in) + head, int(cut_out) - tail
-    if head < 0 or tail < 0 or edit_out < edit_in:
-        return None, None, "handles %d/%d do not fit cut %s-%s" % (
-            head, tail, cut_in, cut_out)
-    return edit_in, edit_out, "edit %d-%d (cut %s-%s, handles %d/%d)" % (
-        edit_in, edit_out, cut_in, cut_out, head, tail)
+    # STUDIO_CUT_IS_EDIT_RANGE_2026_12_01: sg_cut_in/out are already the
+    # edit range (e.g. 1009 = 1001 + 8 handles), so nothing is subtracted.
+    # Handles are only read to report them in the note.
+    edit_in, edit_out = int(cut_in), int(cut_out)
+    if edit_out < edit_in:
+        return None, None, "cut %s-%s is inverted" % (cut_in, cut_out)
+    head = shot.get(head_f) if head_f else None
+    tail = shot.get(tail_f) if tail_f else None
+    return edit_in, edit_out, "edit %d-%d (sg_cut_in/out as-is, handles %s/%s not subtracted)" % (
+        edit_in, edit_out, head, tail)
 
 
 def cut_range(tk, shot_id):

@@ -29,6 +29,7 @@ import glob
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -103,6 +104,17 @@ REVIEW_PROXY_EXT = ".mp4"
 # "delete" or "rename" — what to do with flag files after processing
 PROCESSED_ACTION = "rename"
 
+# ShotGrid event records for the Slack bot (2026-12-11). One EventLogEntry
+# per flag that finishes or is quarantined -- see post_sg_event(). Set
+# SG_EVENTS_ENABLED = False to stop writing them; nothing else changes.
+SG_EVENTS_ENABLED = True
+SG_EVENT_READY = "BUF_QtWatcher_Ready"
+SG_EVENT_FAILED = "BUF_QtWatcher_Failed"
+# Bump if the meta layout changes, so the bot can tell old records apart.
+SG_EVENT_META_VERSION = 1
+# Longest failure reason kept in meta (bake stderr can be pages long).
+SG_EVENT_REASON_MAX_CHARS = 2000
+
 # Local and per-user, NOT on the share.
 #
 # This used to be os.path.join(SCRIPTS_DIR, "logs", "qt_watcher.log") -- i.e.
@@ -126,6 +138,11 @@ LOG_FILE = os.environ.get("BUF_WATCHER_LOG") or os.path.expanduser(
 # Resolved once, lazily: None until a definite answer is available, so a
 # transient stat failure cannot latch the wrong value for the process's life.
 _stdout_is_log = None
+
+# Last ERROR / 'Bake failed' line logged since _reset_last_error(). Reset
+# before each flag, so when a flag is quarantined this is the reason its
+# final attempt failed. Feeds the BUF_QtWatcher_Failed event.
+_last_error = None
 
 # One complaint about an unwritable log, not one per line.
 _log_write_failed = False
@@ -153,7 +170,12 @@ def _stdout_is_log_file():
 
 
 def log(msg):
-    global _log_write_failed
+    global _log_write_failed, _last_error
+    # An ERROR line (which carries the bake's stderr) always wins over the
+    # generic 'Bake failed for:' summary that follows it.
+    if msg.startswith("ERROR") or (
+            msg.startswith("Bake failed") and _last_error is None):
+        _last_error = msg
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = "[%s] %s" % (timestamp, msg)
 
@@ -573,8 +595,137 @@ def quarantine_flag(flag_path):
         log("QUARANTINED after %d consecutive failures: %s — rename it back to "
             ".render_complete_*.json to retry once the cause is fixed."
             % (MAX_FLAG_FAILURES, failed_path))
+        return failed_path
     except OSError as exc:
         log("WARNING: could not quarantine %s: %s" % (flag_path, exc))
+        return None
+
+
+# ---------------------------------------------------------------------------
+# ShotGrid event records (2026-12-11)
+# ---------------------------------------------------------------------------
+# One EventLogEntry per finished or quarantined flag, for the Slack bot to
+# poll on event_type. EventLogEntry rather than a Note or a status change
+# ON PURPOSE: it notifies nobody -- no Inbox, no activity stream, no email
+# -- so Slack stays the only notification.
+#
+# These never raise and never fail a flag: by the time one is written the
+# bake is already done (or already given up on). A record that can't be
+# written is a WARNING in this log and nothing more.
+
+def _reset_last_error():
+    global _last_error
+    _last_error = None
+
+
+def _read_flag_quiet(path):
+    """The flag's JSON as a dict, or {} if it can't be read."""
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _event_label(data, flag_path):
+    """'301_017_0020 comp v003' -- whatever of that the flag carries."""
+    parts = [data.get("shot_code") or data.get("entity_name")
+             or os.path.basename(flag_path)]
+    if data.get("step"):
+        parts.append(str(data["step"]))
+    try:
+        parts.append("v%03d" % int(data["version"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return " ".join(parts)
+
+
+def post_sg_event(sg, event_type, flag_path, data, description, extra=None):
+    """Write one EventLogEntry describing a flag. Never raises."""
+    if not SG_EVENTS_ENABLED or sg is None:
+        return None
+    try:
+        data = data or {}
+        flag_type = data.get("type", "shot")
+        meta = {
+            "meta_version":  SG_EVENT_META_VERSION,
+            "flag_type":     flag_type,
+            "flag_path":     flag_path,
+            "watcher_host":  socket.gethostname(),
+        }
+        for key in ("shot_code", "entity_name", "asset_type", "episode",
+                    "sequence", "scene", "step", "version",
+                    "vendor_code", "submitted_for", "artist", "user_id",
+                    "task_id", "entity_type", "entity_id",
+                    "frame_first", "frame_last", "description"):
+            if data.get(key) not in (None, ""):
+                meta[key] = data[key]
+        meta.update(extra or {})
+
+        entry = {
+            "event_type":  event_type,
+            "description": description,
+            "meta":        meta,
+        }
+        if data.get("project_id"):
+            entry["project"] = {"type": "Project",
+                                "id": int(data["project_id"])}
+        entity = None
+        if data.get("entity_id"):
+            entity_type = data.get("entity_type") or (
+                "Asset" if flag_type == "asset_turntable" else "Shot")
+            entity = {"type": entity_type, "id": int(data["entity_id"])}
+            entry["entity"] = entity
+
+        try:
+            created = sg.create("EventLogEntry", entry)
+        except Exception as exc:
+            if entity is None:
+                raise
+            # A stale or wrong entity_id must not cost the record: keep it
+            # in meta and say so, rather than losing the event.
+            log("WARNING: EventLogEntry with entity %s rejected (%s) -- "
+                "writing it without the entity link" % (entity, exc))
+            entry.pop("entity", None)
+            created = sg.create("EventLogEntry", entry)
+        log("ShotGrid event %s recorded (EventLogEntry %s): %s"
+            % (event_type, created.get("id"), description))
+        return created
+    except Exception as exc:
+        log("WARNING: could not record ShotGrid event %s for %s: %s"
+            % (event_type, flag_path, exc))
+        return None
+
+
+def post_ready_event(sg, flag_path, data, package_dir, movie_path):
+    post_sg_event(
+        sg, SG_EVENT_READY, flag_path, data,
+        "QT ready in staging: %s" % _event_label(data, flag_path),
+        extra={"status": "ready",
+               "package_dir": package_dir,
+               "movie_path": movie_path,
+               "processed_flag_path": flag_path.replace(
+                   ".render_complete_", ".processed_", 1)},
+    )
+
+
+def post_failed_event(sg, flag_path, failed_path, attempts, reason):
+    data = _read_flag_quiet(failed_path or flag_path)
+    reason = reason or "no ERROR line was logged -- see qt_watcher.log"
+    if len(reason) > SG_EVENT_REASON_MAX_CHARS:
+        reason = reason[:SG_EVENT_REASON_MAX_CHARS] + " ...[truncated]"
+    post_sg_event(
+        sg, SG_EVENT_FAILED, flag_path, data,
+        "QT bake FAILED after %d attempts: %s"
+        % (attempts, _event_label(data, flag_path)),
+        extra={"status": "failed",
+               "attempts": attempts,
+               "reason": reason,
+               "failed_flag_path": failed_path,
+               "retry_hint": "rename .failed_ back to "
+                             ".render_complete_ to requeue"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -732,6 +883,16 @@ def process_flag(tk, sg, flag_path):
     # ── Mark processed ───────────────────────────────────────────────────────
     mark_processed(flag_path)
     log("Processed: %s" % flag_path)
+
+    # ── ShotGrid event for the Slack bot (2026-12-11) ─────────────────────────
+    # After the flag is consumed, so the record only ever describes a
+    # finished delivery. Never raises; see post_sg_event().
+    delivered_dir = package_dir
+    if os.path.basename(package_dir).startswith(buf_submission.BUILDING_PREFIX):
+        delivered_dir = str(released)
+    post_ready_event(
+        sg, flag_path, data, delivered_dir,
+        os.path.join(delivered_dir, os.path.relpath(primary_path, package_dir)))
     return True
 
 
@@ -768,6 +929,7 @@ def main():
                 log("Found %d flag(s)" % len(flags))
 
             for flag_path in flags:
+                _reset_last_error()
                 try:
                     handled = process_flag(tk, sg, flag_path)
                 except Exception as exc:
@@ -785,8 +947,10 @@ def main():
                 log("Flag not completed (attempt %d of %d): %s"
                     % (failures, MAX_FLAG_FAILURES, flag_path))
                 if failures >= MAX_FLAG_FAILURES:
-                    quarantine_flag(flag_path)
+                    failed_path = quarantine_flag(flag_path)
                     failure_counts.pop(flag_path, None)
+                    post_failed_event(sg, flag_path, failed_path,
+                                      failures, _last_error)
 
             # Drop counters for flags that are no longer present, so the cap
             # only ever applies to CONSECUTIVE failures of a live flag.

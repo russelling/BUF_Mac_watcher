@@ -219,7 +219,7 @@ def build_flag_data(shot, task, step, render, submitted_for, description,
         "cut_out": cut_out,
         "exr_path_pattern": render["exr_path_pattern"],
         "submitted_for": submitted_for or None,
-        "description": description or "Re-run from QT Watcher monitor.",
+        "description": description or "Submitted from QT Watcher monitor.",
         "task_id": (task or {}).get("id"),
     }
     # FRAMING override (2026-10-19). Only written when someone chose; an

@@ -12,7 +12,7 @@ today's _staging submission package with its CSV row.
           question: add a slate + burn-ins (watcher re-wraps it, colour
           untouched) or deliver as-is (straight into the package + CSV now).
 
-Shot / task pickers and the CDL/LUT/FRAME lamps are the same ones RE-RUN QT
+Shot / task pickers and the CDL/LUT/FRAME lamps are the same ones SUBMIT
 uses (flag_builder), so both dialogs ask the bake the same questions. All the
 non-Qt work lives in external_render.py.
 """
@@ -38,7 +38,7 @@ import theme  # noqa: E402
 
 from reflag_dialog import LAMP, LAMP_WORD, FILTER_HINT  # noqa: E402
 
-KEY_CSS = "color: %s; font-size: 10px; letter-spacing: 2px;" % theme.INK_FAINT
+KEY_CSS = theme.READOUT_KEY_CSS
 DETAIL_CSS = "color: %s; font-size: 11px;" % theme.INK
 
 
@@ -367,7 +367,7 @@ class ExternalRenderDialog(QDialog):
         self._refresh_framing()
         self._update_preview()
 
-    # -- Shot / task cascade (as RE-RUN QT) -----------------------------------
+    # -- Shot / task cascade (as SUBMIT) ----------------------------------------
 
     def _apply_filter(self, text):
         if not self.shots:

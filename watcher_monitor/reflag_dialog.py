@@ -1,9 +1,10 @@
 """
 reflag_dialog.py
 
-"RE-RUN QT" dialog for the watcher monitor: pick a shot, a task and one of
-its rendered versions, and write a fresh .render_complete_*.json flag so
-qt_watcher bakes and uploads it again on its next poll.
+"SUBMIT" dialog for the watcher monitor (was "RE-RUN QT" until
+2026-12-11): pick a shot, a task and one of its rendered versions, and
+write a fresh .render_complete_*.json flag so qt_watcher bakes it into
+today's submission package on its next poll -- no Nuke needed.
 
 The flag is built from scratch out of ShotGrid + what is actually on disk,
 not by reviving an old .processed_ flag - an old flag can carry a stale
@@ -41,11 +42,11 @@ FILTER_HINT = "type to filter…"
 #   none    nothing found - the QT will be ungraded / off-look
 #   unknown the lookup could not run
 LAMP = {
-    "ok":      theme.OLIVE,
-    "warn":    "#8A7A3D",
-    "show":    "#8A7A3D",
-    "none":    "#7A3B34",
-    "unknown": theme.INK_FAINT,
+    "ok":      theme.LAMP_RUNNING,
+    "warn":    theme.LAMP_WARN,
+    "show":    theme.LAMP_WARN,
+    "none":    theme.LAMP_STOPPED,
+    "unknown": theme.LAMP_UNKNOWN,
 }
 LAMP_WORD = {
     "ok": "FOUND",
@@ -60,7 +61,7 @@ class ReflagDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Re-run QT")
+        self.setWindowTitle("Submit")
         self.setModal(True)
         self.resize(660, 560)
         self.setStyleSheet(theme.APP_CSS)
@@ -78,7 +79,7 @@ class ReflagDialog(QDialog):
         outer.setContentsMargins(28, 24, 28, 24)
         outer.setSpacing(0)
 
-        title = QLabel("RE-RUN QT")
+        title = QLabel("SUBMIT")
         title.setFont(QFont("", 15, QFont.Bold))
         title.setStyleSheet("%s letter-spacing: 4px;" % theme.BRAND_CSS)
         outer.addWidget(title)
@@ -108,7 +109,7 @@ class ReflagDialog(QDialog):
         self.artist_edit = QLineEdit(fb.DEFAULT_ARTIST)
         self.description_edit = QPlainTextEdit()
         self.description_edit.setFixedHeight(64)
-        self.description_edit.setPlaceholderText("Re-run from QT Watcher monitor.")
+        self.description_edit.setPlaceholderText("Submitted from QT Watcher monitor.")
 
         for w in (self.shot_combo, self.task_combo, self.render_combo,
                   self.submitted_combo):
@@ -180,9 +181,7 @@ class ReflagDialog(QDialog):
             dot.setFixedWidth(16)
             dot.setAlignment(Qt.AlignCenter)
             name = QLabel(key)
-            name.setStyleSheet(
-                "color: %s; font-size: 10px; letter-spacing: 2px;" % theme.INK_FAINT
-            )
+            name.setStyleSheet(theme.READOUT_KEY_CSS)
             name.setFixedWidth(44)
             detail = QLabel("—")
             detail.setWordWrap(True)
@@ -241,9 +240,7 @@ class ReflagDialog(QDialog):
 
     def _key(self, text):
         lab = QLabel(text)
-        lab.setStyleSheet(
-            "color: %s; font-size: 10px; letter-spacing: 2px;" % theme.INK_FAINT
-        )
+        lab.setStyleSheet(theme.READOUT_KEY_CSS)
         return lab
 
     # -- Loading -------------------------------------------------------------
@@ -284,7 +281,7 @@ class ReflagDialog(QDialog):
         for dot, detail in ((self.cdl_dot, self.cdl_detail),
                             (self.lut_dot, self.lut_detail),
                             (self.frame_dot, self.frame_detail)):
-            dot.setStyleSheet("color: %s;" % theme.INK_FAINT)
+            dot.setStyleSheet("color: %s;" % theme.LAMP_UNKNOWN)
             detail.setText("—")
 
     def _refresh_lamps(self):
@@ -444,7 +441,7 @@ class ReflagDialog(QDialog):
         if not self.renders:
             self._fail(
                 "No rendered EXRs on disk for %s / %s.\n\nThe QT is baked from "
-                "the EXRs, so there is nothing to re-run until this task has "
+                "the EXRs, so there is nothing to submit until this task has "
                 "rendered." % (self.fields.get("Shot"), self.fields.get("Step"))
             )
             return

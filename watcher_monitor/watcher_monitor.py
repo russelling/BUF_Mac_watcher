@@ -38,9 +38,9 @@ LOG_LINES = 200
 # Status colours, kept inside the MDR palette rather than signal-bright RGB:
 # a muted olive, brass and oxblood read as instrument lamps on the pale field.
 DOT = {
-    "running": theme.OLIVE,
-    "warn":    "#8A7A3D",
-    "stopped": "#7A3B34",
+    "running": theme.LAMP_RUNNING,
+    "warn":    theme.LAMP_WARN,
+    "stopped": theme.LAMP_STOPPED,
 }
 STATE_WORD = {
     "running": "RUNNING",
@@ -69,9 +69,7 @@ def find_logo():
 
 
 RULE_CSS = "background: %s;" % theme.STRUCTURE_LINE
-READOUT_KEY_CSS = (
-    "color: %s; font-size: 10px; letter-spacing: 2px;" % theme.INK_FAINT
-)
+READOUT_KEY_CSS = theme.READOUT_KEY_CSS
 READOUT_VAL_CSS = "color: %s; font-size: 12px;" % theme.INK
 
 
@@ -191,7 +189,7 @@ class MonitorWindow(QMainWindow):
         self.start_btn = QPushButton("START")
         self.restart_btn = QPushButton("RESTART")
         self.stop_btn = QPushButton("STOP")
-        self.reflag_btn = QPushButton("RE-RUN QT")
+        self.reflag_btn = QPushButton("SUBMIT")
         # EXTERNAL_RENDER_BUTTON_2026_11_19
         self.external_btn = QPushButton("EXTERNAL RENDER")
 
@@ -263,7 +261,7 @@ class MonitorWindow(QMainWindow):
         st = svc.status()
         text, key = svc.summarize(st)
 
-        self.dot.setStyleSheet("color: %s;" % DOT.get(key, theme.INK_FAINT))
+        self.dot.setStyleSheet("color: %s;" % DOT.get(key, theme.LAMP_UNKNOWN))
         self.status_label.setText(STATE_WORD.get(key, text.upper()))
 
         if st["pid"]:
@@ -330,7 +328,7 @@ class MonitorWindow(QMainWindow):
             from reflag_dialog import ReflagDialog
         except Exception as exc:
             QMessageBox.warning(
-                self, "Re-run QT unavailable",
+                self, "Submit unavailable",
                 "Could not load the flag builder:\n\n%s: %s\n\n"
                 "It needs Toolkit (sgtk) on PYTHONPATH - see "
                 "launch_watcher_monitor.command." % (type(exc).__name__, exc),

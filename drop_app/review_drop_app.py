@@ -101,14 +101,35 @@ def get_sgtk():
     return tk, tk.shotgun
 
 
+# LUMON_CONTRAST_2026_12_09: set when the brand font could not be used; the window
+# writes it to the status pane. No silent fallbacks.
+BRAND_FONT_NOTE = None
+
+
 def load_brand_font(default_size: int = 22) -> QFont:
-    """Load Manifold Extended Medium; fall back to a bold system font."""
+    """Load Manifold Extended Medium; fall back to a bold system font.
+
+    A fallback is reported: on stderr and in BRAND_FONT_NOTE.
+    """
+    global BRAND_FONT_NOTE
     family = None
     if os.path.exists(BRAND_FONT_PATH):
         fid = QFontDatabase.addApplicationFont(BRAND_FONT_PATH)
         fams = QFontDatabase.applicationFontFamilies(fid) if fid != -1 else []
         if fams:
             family = fams[0]
+        else:
+            BRAND_FONT_NOTE = (
+                "Brand font rejected by Qt (%s); using bold system font."
+                % os.path.basename(BRAND_FONT_PATH)
+            )
+    else:
+        BRAND_FONT_NOTE = (
+            "Brand font not found (%s); using bold system font."
+            % BRAND_FONT_PATH
+        )
+    if BRAND_FONT_NOTE:
+        print("WARNING: " + BRAND_FONT_NOTE, file=sys.stderr, flush=True)
     font = QFont(family) if family else QFont()
     font.setPixelSize(default_size)
     if not family:
@@ -453,6 +474,8 @@ class ReviewDropWindow(QMainWindow):
         self.status.setFixedHeight(84)
         self.status.setStyleSheet(theme.STATUS_CSS)
         layout.addWidget(self.status)
+        if BRAND_FONT_NOTE:
+            self._log(BRAND_FONT_NOTE)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)

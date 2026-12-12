@@ -34,16 +34,25 @@ SURFACE_RAISED = "#FCFCFB"
 STRUCTURE = OLIVE
 STRUCTURE_MID = FOREST
 STRUCTURE_SOFT = "#D8DFD2"   # sage washed into the field
-STRUCTURE_LINE = SAGE
+# LUMON_CONTRAST_2026_12_09: one step darker than SAGE so control borders reach 3:1
+# (3.3:1 on surface-raised; SAGE was 2.9:1). SAGE stays for log text.
+STRUCTURE_LINE = "#819170"
 INK = NAVY
 INK_MUTED = SLATE
-INK_FAINT = MID_GRAY
+INK_FAINT = MID_GRAY        # disabled text ONLY (2.2:1) - never a label
 INFO = SLATE
 
 # 10% — emphasis
 ACCENT = NAVY
 ACCENT_HOVER = MIDNIGHT
 ACCENT_SOFT = "#C5C9D0"      # navy diluted for disabled
+
+# Status lamps - muted instrument colours, always paired with a word
+# (olive and oxblood are close for red-green colour blindness).
+LAMP_RUNNING = OLIVE         # running / found
+LAMP_WARN = "#8A7A3D"        # brass: attention / check / show LUT
+LAMP_STOPPED = "#7A3B34"     # oxblood: stopped / not found
+LAMP_UNKNOWN = INK_MUTED     # checking / unknown
 
 RADIUS = "10px"
 RADIUS_TIGHT = "6px"
@@ -375,6 +384,8 @@ SUBTITLE_CSS = f"color: {SLATE}; font-size: 11px; letter-spacing: 1px;"
 MEDIA_INFO_CSS = f"color: {SLATE}; font-size: 11px;"
 HINT_CSS = f"color: {SLATE}; font-size: 10px;"
 LABEL_CSS = f"color: {SLATE}; font-size: 10px;"
+# Uppercase readout keys (RUNS, LAST EXIT, CDL). INK_MUTED, not INK_FAINT.
+READOUT_KEY_CSS = f"color: {INK_MUTED}; font-size: 10px; letter-spacing: 2px;"
 VALUE_CSS = f"color: {OLIVE}; font-size: 11px;"
 PREVIEW_CANVAS_CSS = f"background: {MIDNIGHT};"
 PREVIEW_SCROLL_CSS = (

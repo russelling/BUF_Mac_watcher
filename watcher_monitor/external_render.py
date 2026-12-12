@@ -25,7 +25,7 @@ Two routes, chosen per file by the user in external_render_dialog.py:
                 ProRes 422 HQ - a straight codec change, like buf.deliver's DNx.
 
 The flag shape comes from flag_builder.build_flag_data(), so it cannot drift
-from what RE-RUN QT writes; this module only adds the keys the bake already
+from what SUBMIT writes; this module only adds the keys the bake already
 documents for external media: color_pipe, source_colorspace, include_slate,
 skip_color, movie_path (see qt_bake_oiio.bake_sequence()).
 

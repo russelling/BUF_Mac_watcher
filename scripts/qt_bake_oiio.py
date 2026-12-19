@@ -65,6 +65,17 @@ import re
 import subprocess
 import sys
 import tempfile
+import concurrent.futures  # STUDIO_QT_PARALLEL_FRAMES_2026_12_18
+try:  # STUDIO_QT_STATUS_2026_12_18 -- progress for Buffalo Farm; optional
+    import qt_status as _qt_status
+except Exception:
+    _qt_status = None
+_STATUS_KEY = None   # set by main() from the flag's name
+
+
+def _status_stage(stage):
+    if _qt_status is not None and _STATUS_KEY:
+        _qt_status.update(_STATUS_KEY, stage=stage)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -166,6 +177,61 @@ LOGO_PATH = (
 )
 
 OIIOTOOL = "/opt/homebrew/bin/oiiotool"
+
+# STUDIO_QT_PARALLEL_FRAMES_2026_12_18 -- parallel frame bake.
+# Frames are independent, so they are baked by a pool of workers. Count:
+# env BUF_QT_BAKE_WORKERS, else half the cores, at most 8. 1 = the old serial
+# loop. Each oiiotool gets --threads = cores / workers (see run()).
+BAKE_WORKERS_ENV = "BUF_QT_BAKE_WORKERS"
+BAKE_WORKERS_MAX_DEFAULT = 8
+# Set by bake_sequence() for the duration of the frame loop only.
+_OIIO_THREAD_ARGS = []
+# oiiotool args that drop unused channels straight after the read; set by
+# bake_sequence() from the first frame. [] = read as before.
+_EARLY_CHANNEL_ARGS = []
+
+
+def bake_workers():
+    """How many frames to bake at once."""
+    raw = os.environ.get(BAKE_WORKERS_ENV, "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            print("[qt_bake_oiio] WARNING: %s=%r is not a number; using the "
+                  "default" % (BAKE_WORKERS_ENV, raw))
+    cores = os.cpu_count() or 2
+    return max(1, min(BAKE_WORKERS_MAX_DEFAULT, cores // 2))
+
+
+def early_channel_args(exr_path):
+    """['--ch', 'R,G,B[,A]'] when the EXR has more channels than that, else [].
+
+    Read from the first frame once per sequence. Never raises: anything
+    unexpected (no R,G,B by those names, unreadable header) returns [] and the
+    bake reads every channel exactly as it always has.
+    """
+    try:
+        result = subprocess.run([OIIOTOOL, "--info", "-v", exr_path],
+                                capture_output=True, text=True)
+    except Exception as exc:
+        print("[qt_bake_oiio] Channels: could not read %s (%s); reading all"
+              % (exr_path, exc))
+        return []
+    m = re.search(r"channel list:\s*(.+)", result.stdout)
+    if not m:
+        return []
+    names = [n.strip() for n in m.group(1).split(",") if n.strip()]
+    if not all(c in names for c in ("R", "G", "B")):
+        print("[qt_bake_oiio] Channels: no plain R,G,B in %s; reading all"
+              % (names,))
+        return []
+    keep = ["R", "G", "B"] + (["A"] if "A" in names else [])
+    if len(names) <= len(keep):
+        return []
+    print("[qt_bake_oiio] Channels: %d in the EXR, keeping %s from the read"
+          % (len(names), ",".join(keep)))
+    return ["--ch", ",".join(keep)]
 
 # Point at the ffmpeg-full formula, NOT /opt/homebrew/bin/ffmpeg. The
 # regular Homebrew 'ffmpeg' formula is built WITHOUT freetype, so it lacks the
@@ -409,6 +475,8 @@ COLOR_BARS = [
 
 def run(cmd, label=""):
     """Run a shell command, print output, raise on failure."""
+    if _OIIO_THREAD_ARGS and cmd and cmd[0] == OIIOTOOL:  # STUDIO_QT_PARALLEL_FRAMES_2026_12_18
+        cmd = [cmd[0]] + list(_OIIO_THREAD_ARGS) + list(cmd[1:])
     print("[qt_bake_oiio] %s" % (label or " ".join(cmd)))
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.stdout:
@@ -1600,7 +1668,7 @@ def bake_frame(src_exr, dst_png, cdl_path=None, lut_path=None,
 
     # Nothing from the show pipe: clamp scene-linear (inspection mode).
     if not apply_log_convert and not want_cdl and not apply_lut and not use_display:
-        cmd = [OIIOTOOL, src_exr]
+        cmd = [OIIOTOOL, src_exr] + list(_EARLY_CHANNEL_ARGS)
         if desqueeze_to is not None:
             dw, dh = desqueeze_to
             cmd += ["--resize:filter=lanczos3", "%dx%d" % (dw, dh)]
@@ -1613,7 +1681,7 @@ def bake_frame(src_exr, dst_png, cdl_path=None, lut_path=None,
     # The OCIO config must be set ONCE, up front, via the top-level
     # --colorconfig flag. It is NOT a valid modifier on --colorconvert or
     # --ociofiletransform (those only accept key=/value=/unpremult=/etc).
-    cmd = [OIIOTOOL, "--colorconfig", OCIO_CONFIG, src_exr]
+    cmd = [OIIOTOOL, "--colorconfig", OCIO_CONFIG, src_exr] + list(_EARLY_CHANNEL_ARGS)
 
     # Step 1: ACEScg -> LogC4 via OCIO
     if apply_log_convert:
@@ -2346,13 +2414,19 @@ def bake_sequence(data, output_paths):
                 print("[qt_bake_oiio] CDL: conversion failed — baking UNGRADED")
 
         # ── 1. Bake each frame ────────────────────────────────────────────────
-        baked_frames = []
+        # STUDIO_QT_PARALLEL_FRAMES_2026_12_18: frames are baked in parallel. The job list is
+        # built in frame order (and missing frames reported) exactly as the
+        # serial loop did; the pool only changes when each one runs.
+        jobs = []
         for frame_num in range(first, last + 1):
             src = frame_path(exr_pattern, frame_num)
             if not os.path.exists(src):
                 print("[qt_bake_oiio] WARNING: missing frame %s" % src)
                 continue
-            dst = os.path.join(tmpdir, "frame_%04d.png" % frame_num)
+            jobs.append((src, os.path.join(tmpdir, "frame_%04d.png" % frame_num)))
+
+        def _bake_one(job):
+            src, dst = job
             if skip_color:
                 passthrough_frame(
                     src, dst, desqueeze_to=desqueeze_to, frame_args=frame_args,
@@ -2365,11 +2439,40 @@ def bake_sequence(data, output_paths):
                     apply_lut_stage=apply_lut_stage, source_space=src_space,
                     log_space=log_space,
                 )
-            baked_frames.append(dst)
+            if _progress[0] is not None:  # STUDIO_QT_STATUS_2026_12_18
+                _progress[0].tick()
+            return dst
+
+        global _OIIO_THREAD_ARGS, _EARLY_CHANNEL_ARGS
+        _progress = [_qt_status.Progress(_STATUS_KEY, len(jobs))
+                     if (_qt_status is not None and _STATUS_KEY) else None]
+        workers = min(bake_workers(), max(1, len(jobs)))
+        cores = os.cpu_count() or 2
+        _EARLY_CHANNEL_ARGS = early_channel_args(jobs[0][0]) if jobs else []
+        _OIIO_THREAD_ARGS = (["--threads", str(max(1, cores // workers))]
+                             if workers > 1 else [])
+        print("[qt_bake_oiio] Frame bake: %d frames, %d at a time"
+              % (len(jobs), workers))
+        try:
+            if workers == 1:
+                baked_frames = [_bake_one(job) for job in jobs]
+            else:
+                with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+                    futures = [pool.submit(_bake_one, job) for job in jobs]
+                    try:
+                        baked_frames = [f.result() for f in futures]
+                    except BaseException:
+                        for f in futures:
+                            f.cancel()
+                        raise
+        finally:
+            _OIIO_THREAD_ARGS = []
+            _EARLY_CHANNEL_ARGS = []
 
         if not baked_frames:
             raise RuntimeError("No frames were baked — check EXR path: %s" % exr_pattern)
 
+        _status_stage("slate")  # STUDIO_QT_STATUS_2026_12_18
         # ── 2. Build slate (optional) ─────────────────────────────────────────
         slate_path = None
         if include_slate:
@@ -2427,6 +2530,7 @@ def bake_sequence(data, output_paths):
         )
         embed_tc = burnin_start_tc
 
+        _status_stage("ProRes")  # STUDIO_QT_STATUS_2026_12_18
         # ── 4+5. Encode to ProRes QT with burn-ins and TC track ───────────────
         for out_path in output_paths:
             out_dir = os.path.dirname(out_path)
@@ -2458,6 +2562,7 @@ def bake_sequence(data, output_paths):
         # Web review proxy beside the PRIMARY output only - the editorial drop
         # wants ProRes and nothing else.
         if output_paths:
+            _status_stage("H.264")  # STUDIO_QT_STATUS_2026_12_18
             write_review_proxy(data, output_paths[0], embed_tc)
 
 
@@ -2619,6 +2724,9 @@ def main():
 
     flag_path = sys.argv[1]
     output_paths = sys.argv[2:]
+    global _STATUS_KEY  # STUDIO_QT_STATUS_2026_12_18
+    if _qt_status is not None:
+        _STATUS_KEY = _qt_status.key_from_flag(flag_path)
 
     print("[qt_bake_oiio] Reading flag: %s" % flag_path)
     with open(flag_path, "r") as f:

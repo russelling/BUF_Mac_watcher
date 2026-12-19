@@ -75,6 +75,25 @@ SCRIPTS_DIR      = os.path.dirname(os.path.abspath(__file__))
 NUKE_BAKE_SCRIPT = os.path.join(SCRIPTS_DIR, "qt_bake_slate_burnin.py")
 OIIO_BAKE_SCRIPT = os.path.join(SCRIPTS_DIR, "qt_bake_oiio.py")
 
+# STUDIO_QT_STATUS_2026_12_18 -- status files for Buffalo Farm (qt_status.py). Optional:
+# without it the watcher runs exactly as before.
+try:
+    sys.path.insert(0, SCRIPTS_DIR)
+    import qt_status
+except Exception:
+    qt_status = None
+
+
+def _status(flag_path, **fields):
+    if qt_status is not None:
+        qt_status.update(qt_status.key_from_flag(flag_path), **fields)
+
+
+def _status_identity(data):
+    """The readable fields for a status entry, from the flag."""
+    return {"artist": data.get("artist") or "", "shot": data.get("shot_code")
+            or data.get("entity_name") or "", "version": data.get("version")}
+
 POLL_INTERVAL_SECONDS = 30
 
 # Hard ceiling on a single bake. Without this the watcher blocks FOREVER on a
@@ -781,6 +800,8 @@ def process_flag(tk, sg, flag_path):
     # OIIO+FFmpeg bake to avoid requiring an extra Nuke render license on
     # this headless watcher machine. run_nuke_bake() is kept below but is
     # currently unused.
+    _status(flag_path, state="baking", stage="starting", message="",
+            **_status_identity(data))  # STUDIO_QT_STATUS_2026_12_18
     success = run_oiio_bake(flag_path, output_paths)
 
     if not success:
@@ -812,6 +833,7 @@ def process_flag(tk, sg, flag_path):
     # Runs BEFORE the manifest, because the manifest reads the delivered
     # master off disk for its Resolution column -- recording first would
     # describe a package that is not finished being assembled.
+    _status(flag_path, state="packaging", stage="DNx, H.264, CSV")  # STUDIO_QT_STATUS_2026_12_18
     try:
         delivery = buf_deliver.companions(payload, primary_path)
         log("Delivery: %s" % delivery.summary())
@@ -883,6 +905,8 @@ def process_flag(tk, sg, flag_path):
     # ── Mark processed ───────────────────────────────────────────────────────
     mark_processed(flag_path)
     log("Processed: %s" % flag_path)
+    _status(flag_path, state="done", stage="filed",
+            package=os.path.basename(package_dir).lstrip("."))  # STUDIO_QT_STATUS_2026_12_18
 
     # ── ShotGrid event for the Slack bot (2026-12-11) ─────────────────────────
     # After the flag is consumed, so the record only ever describes a
@@ -927,6 +951,10 @@ def main():
 
             if flags:
                 log("Found %d flag(s)" % len(flags))
+            for _i, _fp in enumerate(flags):  # STUDIO_QT_STATUS_2026_12_18
+                _status(_fp, state="queued", done=0, total=0,
+                        stage=("waiting, %d ahead" % _i) if _i else "next",
+                        **_status_identity(_read_flag_quiet(_fp) or {}))
 
             for flag_path in flags:
                 _reset_last_error()
@@ -946,8 +974,13 @@ def main():
                 failure_counts[flag_path] = failures
                 log("Flag not completed (attempt %d of %d): %s"
                     % (failures, MAX_FLAG_FAILURES, flag_path))
+                _status(flag_path, state="queued", stage="retry %d of %d"
+                        % (failures + 1, MAX_FLAG_FAILURES),
+                        message=str(_last_error or "")[:300])  # STUDIO_QT_STATUS_2026_12_18
                 if failures >= MAX_FLAG_FAILURES:
                     failed_path = quarantine_flag(flag_path)
+                    _status(flag_path, state="failed", stage="gave up after %d tries"
+                            % failures, message=str(_last_error or "")[:300])  # STUDIO_QT_STATUS_2026_12_18
                     failure_counts.pop(flag_path, None)
                     post_failed_event(sg, flag_path, failed_path,
                                       failures, _last_error)
@@ -967,6 +1000,8 @@ def main():
                 % (HEARTBEAT_EVERY_N_POLLS, processed_since_heartbeat,
                    len(failure_counts)))
             processed_since_heartbeat = 0
+            if qt_status is not None:
+                qt_status.prune()  # STUDIO_QT_STATUS_2026_12_18
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
